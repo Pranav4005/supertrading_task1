@@ -1,4 +1,4 @@
-# Pocket Bazaar support agent
+<!-- # Pocket Bazaar support agent
 
 An AI support agent for a made-up online store. It answers order questions, processes refunds,
 sends password resets, keeps a ticket for every issue, and hands over to a person when it should.
@@ -77,4 +77,4 @@ python evals.py 3    # the real model, 9 conversations, 3 runs each
 - The 5 wrong guesses limit is per chat, so a public version also needs rate limiting.
 - Refunds and reset emails are simulated.
 - The keyword rules are English only. In other languages, escalation depends on the model.
-- The false promise check is a pattern match. It catches the obvious cases, not every wording.
+- The false promise check is a pattern match. It catches the obvious cases, not every wording. -->
