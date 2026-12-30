@@ -1,0 +1,208 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pocket Bazaar support</title>
+<style>
+  :root { --ink:#1d2433; --muted:#667085; --line:#e2e5ea; --bg:#f3f4f1; --brand:#1c5d4a; --human:#8a4b08; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--ink); font:16px/1.5 system-ui, sans-serif; }
+  .app { max-width:680px; height:100dvh; margin:auto; background:#fff; display:flex; flex-direction:column; border-inline:1px solid var(--line); }
+  header { padding:14px 20px; border-bottom:1px solid var(--line); display:flex; justify-content:space-between; align-items:center; gap:12px; }
+  h1 { font-size:17px; margin:0; }
+  #who { font-size:14px; color:var(--muted); }
+  #log { flex:1; overflow-y:auto; padding:20px; display:flex; flex-direction:column; gap:10px; }
+  .msg { max-width:80%; padding:10px 14px; border-radius:14px; white-space:pre-wrap; overflow-wrap:anywhere; }
+  .user { align-self:flex-end; background:var(--brand); color:#fff; }
+  .assistant { align-self:flex-start; background:#eef1ee; }
+  .human { align-self:flex-start; background:#fff4e2; }
+  .human::before { content:"Support team"; display:block; font-size:13px; font-weight:600; color:var(--human); }
+  .status { font-size:14px; color:var(--muted); min-height:21px; padding:0 20px; }
+  #tickets { display:flex; flex-wrap:wrap; gap:8px; padding:0 20px; }
+  .chip { font-size:13px; border:1px solid var(--line); border-radius:8px; padding:3px 9px; }
+  .chip.escalated { border-color:var(--human); color:var(--human); }
+  form { display:flex; gap:8px; padding:12px 20px 8px; }
+  input { flex:1; min-width:0; font:inherit; padding:10px 14px; border:1px solid #b9c0ca; border-radius:10px; }
+  button { font:inherit; padding:10px 14px; border:1px solid #b9c0ca; border-radius:10px; background:#fff; color:var(--ink); cursor:pointer; }
+  button.primary { background:var(--brand); border-color:var(--brand); color:#fff; }
+  button.on { background:#b42318; border-color:#b42318; color:#fff; }
+  button:disabled { opacity:.5; cursor:default; }
+  :focus-visible { outline:2px solid var(--brand); outline-offset:2px; }
+  footer { display:flex; gap:8px; align-items:center; padding:0 20px 14px; font-size:14px; color:var(--muted); }
+  footer button { padding:3px 10px; font-size:14px; }
+  #newChat { margin-left:auto; }
+</style>
+</head>
+<body>
+<div class="app">
+  <header><h1>Pocket Bazaar support</h1><span id="who">Mira, AI assistant</span></header>
+  <div id="log" role="log" aria-live="polite"></div>
+  <div class="status" id="status" role="status"></div>
+  <div id="tickets"></div>
+  <form id="form">
+    <input id="text" aria-label="Your message" placeholder="Type your message" maxlength="2000" autocomplete="off">
+    <button type="button" id="mic">Speak</button>
+    <button class="primary" id="send">Send</button>
+  </form>
+  <footer>
+    <span id="rateLabel">Was this helpful?</span>
+    <button data-good="true">Yes</button><button data-good="false">No</button>
+    <button id="newChat">New chat</button>
+  </footer>
+</div>
+
+<script>
+const $ = id => document.getElementById(id);
+const post = (url, body) => fetch(url, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body || {})});
+
+let sid, lastId = 0, busy = false;
+
+function bubble(role, text) {
+  const el = document.createElement("div");
+  el.className = "msg " + role;
+  el.textContent = text;   // textContent, never innerHTML: this is user and model output
+  $("log").append(el);
+  $("log").scrollTop = $("log").scrollHeight;
+  return el;
+}
+
+const TOOL_LABEL = {
+  identify_customer: "Checking your details", get_order: "Looking up your order", request_refund: "Checking the refund",
+  send_password_reset: "Sending the reset link", create_ticket: "Opening a ticket", get_ticket: "Finding your ticket",
+  update_ticket: "Updating your ticket", escalate: "Bringing in a teammate",
+};
+
+function showTicket(t) {
+  let chip = document.querySelector(`[data-ticket="${t.id}"]`);
+  if (!chip) {
+    chip = document.createElement("span");
+    chip.dataset.ticket = t.id;
+    $("tickets").append(chip);
+  }
+  chip.className = "chip " + t.status;
+  chip.textContent = `${t.id}: ${t.status === "escalated" ? "with our team" : t.status.replaceAll("_", " ")}`;
+  chip.title = t.title;
+}
+
+async function start(fresh) {
+  let saved = fresh ? null : localStorage.getItem("support_session");
+  if (saved) {
+    const r = await fetch("/api/messages?session_id=" + encodeURIComponent(saved));
+    if (r.ok) {
+      const data = await r.json();
+      sid = saved;
+      bubble("assistant", data.greeting);
+      data.messages.forEach(m => { bubble(m.role, m.content); lastId = m.id; });
+      return;
+    }
+  }
+  const data = await (await post("/api/session")).json();
+  sid = data.session_id;
+  localStorage.setItem("support_session", sid);
+  bubble("assistant", data.greeting);
+}
+
+async function send(text, spoken) {
+  busy = true;
+  $("send").disabled = true;
+  bubble("user", text);
+  $("status").textContent = "Mira is typing";
+  let el = null;
+  try {
+    const res = await post("/api/chat", {session_id: sid, message: text});
+    if (!res.ok) throw new Error(res.status);
+    const reader = res.body.getReader(), decoder = new TextDecoder();
+    let buf = "";
+    while (true) {
+      const {done, value} = await reader.read();
+      if (done) break;
+      buf += decoder.decode(value, {stream: true});
+      const lines = buf.split("\n");
+      buf = lines.pop();   // the last piece may be half a line
+      for (const line of lines) {
+        const ev = JSON.parse(line);
+        if (ev.type === "text") {
+          el = el || bubble("assistant", "");
+          el.textContent = (el.textContent + ev.text).trimStart();
+          $("log").scrollTop = $("log").scrollHeight;
+          $("status").textContent = "";
+          if (spoken) say(ev.text);
+        } else if (ev.type === "tool") {
+          $("status").textContent = TOOL_LABEL[ev.name] || "Working on it";
+        } else if (ev.type === "ticket") {
+          showTicket(ev);
+        }
+      }
+    }
+  } catch (e) {
+    bubble("assistant", "Your message didn't go through. Check your connection and send it again.");
+  }
+  $("status").textContent = "";
+  $("send").disabled = false;
+  busy = false;
+}
+
+$("form").onsubmit = e => {
+  e.preventDefault();
+  const text = $("text").value.trim();
+  if (!text || busy || !sid) return;
+  $("text").value = "";
+  send(text, false);
+};
+
+// Replies from a human come in through polling. Good enough here, websockets would be overkill.
+setInterval(async () => {
+  if (!sid || busy) return;
+  try {
+    const r = await fetch(`/api/messages?session_id=${encodeURIComponent(sid)}&after=${lastId}`);
+    if (!r.ok || busy) return;
+    const data = await r.json();
+    for (const m of data.messages) {
+      if (m.id <= lastId) continue;
+      lastId = m.id;
+      if (m.role === "human") bubble("human", m.content);
+    }
+    $("who").textContent = data.human_active ? "You're chatting with our team" : "Mira, AI assistant";
+  } catch (e) { /* offline for a moment, the next tick will catch up */ }
+}, 3000);
+
+// ---- voice, using what's built into the browser (Chrome and Edge work best) ----
+const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+
+function say(text) {
+  if (!window.speechSynthesis || !text.trim()) return;
+  // Called once per sentence, so it starts talking before the whole reply is ready.
+  const u = new SpeechSynthesisUtterance(text);
+  u.lang = "en-IN";
+  speechSynthesis.speak(u);
+}
+
+if (!Recognition) {
+  $("mic").hidden = true;
+} else {
+  const rec = new Recognition();
+  rec.lang = "en-IN";
+  let listening = false;
+  $("mic").onclick = () => {
+    if (listening) return rec.stop();
+    if (busy || !sid) return;
+    window.speechSynthesis?.cancel();   // let the customer interrupt
+    rec.start();
+  };
+  rec.onstart = () => { listening = true; $("mic").classList.add("on"); $("mic").textContent = "Stop"; $("status").textContent = "Listening"; };
+  rec.onend = () => { listening = false; $("mic").classList.remove("on"); $("mic").textContent = "Speak"; if (!busy) $("status").textContent = ""; };
+  rec.onerror = e => bubble("assistant", e.error === "not-allowed" ? "Allow microphone access to speak to me, or just type." : "I didn't catch that. Try again, or type it.");
+  rec.onresult = e => { if (!busy) send(e.results[0][0].transcript, true); };
+}
+
+document.querySelectorAll("[data-good]").forEach(b => b.onclick = async () => {
+  const r = await post("/api/rating", {session_id: sid, good: b.dataset.good === "true"});
+  if (r.ok) $("rateLabel").textContent = "Thanks for the feedback.";
+});
+$("newChat").onclick = () => { localStorage.removeItem("support_session"); location.reload(); };
+
+start();
+</script>
+</body>
+</html>

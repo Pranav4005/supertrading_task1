@@ -1,0 +1,137 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Support dashboard</title>
+<style>
+  :root { --ink:#1d2433; --muted:#667085; --line:#e2e5ea; --bg:#f3f4f1; --brand:#1c5d4a; --alert:#8a4b08; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--ink); font:15px/1.5 system-ui, sans-serif; }
+  main { max-width:1200px; margin:auto; padding:24px; }
+  h1 { font-size:22px; margin:0 0 16px; }
+  h2 { font-size:17px; margin:0 0 10px; }
+  h3 { font-size:15px; margin:18px 0 6px; }
+  .stats { display:flex; flex-wrap:wrap; gap:8px 32px; margin-bottom:20px; }
+  .stats b { display:block; font-size:24px; line-height:1.2; font-variant-numeric:tabular-nums; }
+  .stats span { color:var(--muted); font-size:14px; }
+  .cols { display:grid; grid-template-columns:minmax(0,3fr) minmax(0,2fr); gap:20px; align-items:start; }
+  @media (max-width:900px) { .cols { grid-template-columns:minmax(0,1fr); } }
+  section { background:#fff; border:1px solid var(--line); border-radius:10px; padding:16px; margin-bottom:20px; }
+  .scroll { overflow-x:auto; }
+  table { width:100%; border-collapse:collapse; }
+  th { text-align:left; font-size:13px; color:var(--muted); font-weight:500; }
+  th, td { padding:8px 10px 8px 0; border-bottom:1px solid var(--line); vertical-align:top; }
+  td:first-child { white-space:nowrap; }
+  .link { background:none; border:0; padding:0; color:var(--brand); text-decoration:underline; }
+  .escalated, .urgent { color:var(--alert); font-weight:600; }
+  .muted { color:var(--muted); }
+  .summary { background:#fff4e2; border-radius:8px; padding:10px 12px; }
+  .line { margin:4px 0; white-space:pre-wrap; overflow-wrap:anywhere; }
+  textarea { width:100%; font:inherit; padding:8px 10px; border:1px solid #b9c0ca; border-radius:8px; min-height:64px; }
+  button { font:inherit; padding:7px 12px; border:1px solid #b9c0ca; border-radius:8px; background:#fff; color:var(--ink); cursor:pointer; }
+  button.primary { background:var(--brand); border-color:var(--brand); color:#fff; }
+  button.link { border:0; padding:0; color:var(--brand); }
+  :focus-visible { outline:2px solid var(--brand); outline-offset:2px; }
+  .actions { display:flex; gap:8px; margin-top:8px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Support dashboard</h1>
+  <div class="stats" id="stats"></div>
+  <div class="cols">
+    <div>
+      <section>
+        <h2>Tickets</h2>
+        <div class="scroll"><table>
+          <thead><tr><th>Ticket</th><th>Issue</th><th>Priority</th><th>Status</th></tr></thead>
+          <tbody id="rows"></tbody>
+        </table></div>
+      </section>
+      <section>
+        <h2>Lessons for the assistant</h2>
+        <p class="muted" style="margin-top:0">Drafted from escalated and badly rated chats. Only approved ones are used.</p>
+        <div id="lessons"></div>
+      </section>
+    </div>
+    <section id="detail"><p class="muted" style="margin:0">Pick a ticket to see the handoff summary and conversation.</p></section>
+  </div>
+</main>
+
+<script>
+const $ = id => document.getElementById(id);
+
+// small helper so everything goes through textContent and nothing can inject HTML
+function h(tag, attrs = {}, ...kids) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) k in el ? el[k] = v : el.setAttribute(k, v);
+  el.append(...kids.filter(k => k != null));
+  return el;
+}
+const post = async (url, body) => {
+  const r = await fetch(url, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
+  if (!r.ok) alert((await r.json()).detail || "That didn't work.");
+  return r.ok;
+};
+const nice = s => s.replaceAll("_", " ");
+let current = null;
+
+async function refresh() {
+  const data = await (await fetch("/api/admin/overview")).json();
+  const s = data.stats, pct = v => v == null ? "–" : v + "%";
+  $("stats").replaceChildren(...[
+    [s.waiting, "waiting for a human"], [s.open, "open"], [s.resolved, "resolved"],
+    [pct(s.no_human_needed), "never needed a human"], [pct(s.happy), "rated helpful"],
+    [s.first_reply_ms == null ? "–" : (s.first_reply_ms / 1000).toFixed(1) + " s", "median first reply"],
+  ].map(([v, label]) => h("div", {}, h("b", {}, String(v)), h("span", {}, label))));
+
+  $("rows").replaceChildren(...data.tickets.map(t => h("tr", {},
+    h("td", {}, h("button", {className: "link", onclick: () => open(t.id)}, t.id)),
+    h("td", {}, t.title, h("div", {className: "muted"}, `${nice(t.category)}, ${t.email || "no email"}`)),
+    h("td", {className: t.priority}, t.priority),
+    h("td", {className: t.status}, nice(t.status)))));
+  if (!data.tickets.length) $("rows").append(h("tr", {}, h("td", {colSpan: 4, className: "muted"}, "No tickets yet.")));
+
+  $("lessons").replaceChildren(...data.lessons.map(l => h("div", {style: "margin-bottom:14px"},
+    h("div", {}, l.text), h("div", {className: "muted"}, `${l.status}, from ${l.source}`),
+    h("div", {className: "actions"},
+      l.status === "pending" ? h("button", {className: "primary", onclick: () => review(l.id, true)}, "Approve") : null,
+      h("button", {onclick: () => review(l.id, false)}, l.status === "pending" ? "Reject" : "Remove")))));
+  if (!data.lessons.length) $("lessons").append(h("p", {className: "muted"}, "None yet."));
+}
+
+async function review(id, approve) { await post("/api/admin/lessons/" + id, {approve}); refresh(); }
+
+async function open(id) {
+  const data = await (await fetch("/api/admin/tickets/" + id)).json(), t = data.ticket;
+  current = id;
+  const box = h("textarea", {id: "box", "aria-label": "Reply or resolution"});
+  const act = action => async () => {
+    if (!box.value.trim()) return box.focus();
+    if (await post(`/api/admin/tickets/${id}/${action}`, {text: box.value.trim()})) { open(id); refresh(); }
+  };
+  $("detail").replaceChildren(
+    h("h2", {}, `${t.id}: ${t.title}`),
+    h("p", {className: "muted", style: "margin-top:0"}, `${nice(t.status)}, ${t.priority} priority, ${t.email || "no email"}${t.verified ? " (verified)" : ""}${t.order_id ? ", order " + t.order_id : ""}`),
+    t.handoff_summary ? h("div", {className: "summary"}, h("b", {}, `Handoff: ${nice(t.handoff_reason)}`), h("div", {className: "line"}, t.handoff_summary)) : h("p", {}, t.description),
+    ...(t.status === "resolved" ? [] : [
+      h("h3", {}, t.status === "escalated" ? "Reply to the customer, or write how it was resolved" : "How was it resolved?"), box,
+      h("div", {className: "actions"},
+        t.status === "escalated" ? h("button", {className: "primary", onclick: act("reply")}, "Send reply") : null,
+        h("button", {onclick: act("resolve")}, "Mark resolved"))]),
+    h("h3", {}, "Conversation"),
+    ...data.transcript.map(m => h("div", {className: "line"}, h("b", {}, {user: "Customer", assistant: "Mira", human: "Team"}[m.role] + ": "), m.content)),
+    h("h3", {}, "Notes"),
+    ...data.notes.map(n => h("div", {className: "line"}, h("span", {className: "muted"}, `${n.created_at.replace("T", " ")} ${n.author}: `), n.note)));
+}
+
+refresh();
+setInterval(() => {
+  refresh();
+  // keep the open ticket live too, unless someone is halfway through typing
+  if (current && !$("box")?.value && document.activeElement !== $("box")) open(current);
+}, 5000);
+</script>
+</body>
+</html>
